@@ -273,5 +273,47 @@ class BestMode(unittest.TestCase):
             self.assertEqual(dw.best_due(), self.KEY)
 
 
+class AppsPicker(unittest.TestCase):
+    def test_case_insensitive_app_resolution(self):
+        apps = {
+            "instagram": {"tunnel": "CA", "website": "https://www.instagram.com/"},
+            "chatGpt": {"tunnel": "NL", "website": "https://chat.openai.com/"},
+            "whatsApp": {"tunnel": "LL", "website": "https://www.whatsapp.com/"},
+        }
+        self.assertEqual(dw.resolve_app_key("chatgpt", apps), "chatGpt")
+        self.assertEqual(dw.resolve_app_key("CHATGPT", apps), "chatGpt")
+        self.assertEqual(dw.resolve_app_key("whatsapp", apps), "whatsApp")
+        self.assertIsNone(dw.resolve_app_key("unknownApp", apps))
+        self.assertEqual(
+            dw.normalize_apps_setting("instagram, chatgpt, ChatGPT, whatsapp", apps),
+            "instagram,chatGpt,whatsApp",
+        )
+
+    def test_refresh_apps_cache_resolves_camel_case(self):
+        class FakeClient(dw.DeeperClient):
+            def __init__(self):
+                pass
+            def get_apps(self):
+                return {
+                    "instagram": {"tunnel": "CA", "website": "https://www.instagram.com/", "recommendedTunnels": ["US"]},
+                    "chatGpt": {"tunnel": "NL", "website": "https://chat.openai.com/", "recommendedTunnels": ["US"]},
+                }
+            def list_tunnels(self):
+                return [{"tunnelCode": "NL", "activeNum": 2, "activeIp": "1.2.3.4"}]
+
+        old_apps = dw.APPS
+        old_routes_apps = list(dw.ROUTES["apps"])
+        old_all_apps = list(dw.ROUTES.get("all_apps", []))
+        try:
+            dw.APPS = "instagram,chatgpt"
+            FakeClient().refresh_apps_cache()
+            self.assertEqual([a["app"] for a in dw.ROUTES["apps"]], ["instagram", "chatGpt"])
+            self.assertEqual(len(dw.ROUTES["all_apps"]), 2)
+        finally:
+            dw.APPS = old_apps
+            dw.ROUTES["apps"] = old_routes_apps
+            dw.ROUTES["all_apps"] = old_all_apps
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -204,7 +204,7 @@ def request_check(codes=None, user=False):
 # Latest per-site results of tunnel checks: "<tunnel> <url>" -> {url, tunnel, latency, status, ok, time}
 SITE_RESULTS = {}
 # Cached Smart Route data for the web UI
-ROUTES = {"whitelist": [], "routed": {}, "site_routes": {}, "tunnels": [], "apps": [], "all_tunnels": []}
+ROUTES = {"whitelist": [], "routed": {}, "site_routes": {}, "tunnels": [], "apps": [], "all_tunnels": [], "all_apps": []}
 # Latest ping of App Relocator apps (measured via their website): app -> {tunnel, latency, status, ok}
 APP_RESULTS = {}
 # State of the tunnel comparison job
@@ -625,6 +625,33 @@ def service_mode(key):
 
 def configured_apps():
     return [a.strip() for a in APPS.split(",") if a.strip()]
+
+
+def resolve_app_key(name, apps):
+    """Matches a configured app name against Deeper's app keys case-insensitively."""
+    if not name or not apps:
+        return None
+    if name in apps:
+        return name
+    low = name.lower()
+    for k in apps:
+        if k.lower() == low:
+            return k
+    return None
+
+
+def normalize_apps_setting(raw_value, apps):
+    """Normalizes comma-separated app names to Deeper's canonical keys, dropping duplicates."""
+    seen, out = set(), []
+    for item in (raw_value or "").split(","):
+        a = item.strip()
+        if not a:
+            continue
+        key = resolve_app_key(a, apps) or a
+        if key not in seen:
+            seen.add(key)
+            out.append(key)
+    return ",".join(out)
 
 
 # Known services whose Smart Route domains must always share one tunnel.
@@ -1218,11 +1245,23 @@ class DeeperClient:
         return self.move_domain(key, from_tunnel, to_tunnel)
 
     def refresh_apps_cache(self, tunnels=None):
-        """Caches configured apps and available tunnels for the web UI."""
+        """Caches configured apps, full Deeper app catalog, and available tunnels for the web UI."""
         apps = self.get_apps()
-        ROUTES["apps"] = [{"app": a, "tunnel": apps[a].get("tunnel"), "website": apps[a].get("website"),
-                           "recommended": apps[a].get("recommendedTunnels") or []}
-                          for a in configured_apps() if a in apps]
+        if apps:
+            ROUTES["all_apps"] = sorted(
+                [{"app": k, "tunnel": v.get("tunnel") or "LL", "website": v.get("website") or "",
+                  "recommended": v.get("recommendedTunnels") or []}
+                 for k, v in apps.items()],
+                key=lambda x: (x["tunnel"] in ("LL", "ZZ", ""), x["app"].lower())
+            )
+        seen, picked = set(), []
+        for raw_a in configured_apps():
+            key = resolve_app_key(raw_a, apps)
+            if key and key not in seen:
+                seen.add(key)
+                picked.append({"app": key, "tunnel": apps[key].get("tunnel"), "website": apps[key].get("website"),
+                               "recommended": apps[key].get("recommendedTunnels") or []})
+        ROUTES["apps"] = picked
         tunnels = tunnels if tunnels is not None else self.list_tunnels()
         ROUTES["all_tunnels"] = [{"code": t.get("tunnelCode"), "nodes": t.get("activeNum", 0), "ip": t.get("activeIp")}
                                  for t in tunnels]
@@ -3790,6 +3829,28 @@ details.doms li>span:last-child{display:inline-flex;align-items:center;gap:6px;m
 .mailcats{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:2px 16px;margin-top:8px}
 .mc-row{display:flex;align-items:flex-start;gap:10px;padding:7px 0;cursor:pointer}
 .mc-row .check{margin-top:1px}.mc-row b{display:block;font-weight:500;font-size:14px}.mc-row small{display:block;color:var(--muted);font-size:12px;margin-top:1px}
+.app-picker-wrap{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.app-chips{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.app-chip{display:inline-flex;align-items:center;gap:7px;padding:4px 6px 4px 8px;border-radius:999px;background:var(--fill);font-size:13px;font-weight:550;color:var(--text)}
+.app-chip .av{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;color:#fff;font-size:11px;font-weight:700;flex:none}
+.app-chip .x{width:20px;height:20px}
+.app-modal-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.app-modal-bar .field{flex:1;min-width:170px}
+.app-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
+.app-card{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;border:1.5px solid var(--sep);background:var(--card);cursor:pointer;text-align:left;color:var(--text);transition:border-color .16s,background .16s,transform .14s var(--spring);min-width:0}
+.app-card:active{transform:scale(.98)}
+@media (hover:hover){.app-card:hover{border-color:var(--accent)}}
+.app-card[aria-pressed="true"]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--card))}
+.app-card .av{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;color:#fff;font-size:15px;font-weight:700;flex:none}
+.app-card .ac-info{flex:1;min-width:0}
+.app-card .ac-name{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app-card .ac-sub{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.app-card .ac-tun{font-size:11px;font-weight:650;padding:2px 7px;border-radius:999px;background:var(--fill);color:var(--muted);flex:none}
+.app-card .ac-tun.on{background:color-mix(in srgb,var(--green-dot) 18%,transparent);color:var(--green)}
+.app-card .ac-chk{width:22px;height:22px;border-radius:50%;border:1.5px solid var(--sep);display:grid;place-items:center;flex:none;color:#fff;transition:background .16s,border-color .16s}
+.app-card[aria-pressed="true"] .ac-chk{background:var(--accent);border-color:var(--accent)}
+.app-card .ac-chk svg{width:13px;height:13px;opacity:0;transition:opacity .14s}
+.app-card[aria-pressed="true"] .ac-chk svg{opacity:1}
 .autosites{margin-top:14px;padding:12px 14px;border-radius:12px;background:var(--fill);font-size:13px;color:var(--muted)}
 .autosites b{color:var(--text);font-weight:600}
 .autosites div+div{margin-top:4px}
@@ -3991,6 +4052,26 @@ body[data-view="dark"] .tcard.st-warn{box-shadow:0 0 0 1px rgba(255,165,36,.22),
  </div>
 </dialog>
 
+<dialog class="sheet" id="appsModal" aria-labelledby="appsModalTitle">
+ <div class="grab" aria-hidden="true"></div>
+ <div class="sheet-h">
+  <div><h2 id="appsModalTitle">Приложения Deeper Connect</h2><div class="small muted" id="appsModalCount"></div></div>
+  <button class="btn sm primary" id="closeAppsModal" type="button">Готово</button>
+ </div>
+ <div class="sheet-b">
+  <div class="app-modal-bar">
+   <input class="field" id="appsSearch" type="search" placeholder="Поиск приложения…" aria-label="Поиск приложения" autocapitalize="off" spellcheck="false">
+   <div class="seg" id="appsFilter" role="radiogroup" aria-label="Фильтр приложений">
+    <button type="button" data-af="all" aria-pressed="true">Все</button>
+    <button type="button" data-af="active" aria-pressed="false">В Deeper</button>
+    <button type="button" data-af="selected" aria-pressed="false">Выбранные</button>
+   </div>
+  </div>
+  <div class="small muted" id="appsModalNote" hidden style="margin-bottom:10px"></div>
+  <div class="app-grid" id="appsGrid"></div>
+ </div>
+</dialog>
+
 <script>
 // The long help is open on wide screens, a tap away on phones
 document.getElementById("rtHelp").open=matchMedia("(min-width:701px)").matches;
@@ -4030,8 +4111,8 @@ const GROUPS=[
   ["UI_VIEW","choice","Вид главной страницы","Как показывать обзор. Язык меняется кнопками RU / EN / 中文 в шапке",
    [["standard","Стандартный","Карточки туннелей, как раньше"],["table","Пульт управления","Сводка и таблица проверяемых туннелей с графиком пинга"],
     ["services","Сначала сервисы","Карточки сервисов и приложений, туннели и журнал сбоку"],["dark","Тёмная панель","Кольцо здоровья, средний пинг и события, тёмное оформление"]]]]},
- {title:"Приложения",foot:"Приложения из «Перемещения приложений» Deeper, которые показываются на обзоре и участвуют в сравнении. Например: instagram, telegram, facebook, chatGpt, youtube.",fields:[
-  ["APPS","text","Приложения","Коды через запятую"],
+ {title:"Приложения",foot:"Приложения из «Перемещения приложений» Deeper, которые показываются на обзоре и участвуют в сравнении. Нажмите «Выбрать приложения», чтобы отметить нужные из списка Deeper Connect.",fields:[
+  ["APPS","appspicker","Приложения","Выберите приложения из списка Deeper Connect"],
   ["LINK_APP_GROUPS","switch","Сервис вместе с приложением","Сервис из правил Smart Route с тем же названием, что и приложение (например, Telegram и telegram), всегда в туннеле приложения: сам не переезжает, а следует за ним. Кроме режима «Вручную»; свои предпочтительные туннели сервиса при этом не действуют"]]},
  {title:"Перестроение туннелей",foot:"Если туннель не проходит проверку и в нём больше одной ноды, сначала меняется нода (до 2 раз) и туннель проверяется заново, его сервисы ждут. Не помогло — уезжают только те сервисы, которым плохо. Перестроение — последнее средство: только когда в туннеле не осталось сервисов, не чаще заданного и по одному туннелю. Туннель без нод перестраивается, только если нод нет больше часа: Deeper сам добирает ноды, а перестроение сбрасывает их.",fields:[
   ["REBUILD_ENABLED","switch","Перестраивать в крайнем случае","Выключено: watchdog сам никогда не перестраивает туннели, только переносит сервисы и меняет ноды. Кнопка «Перестроить» в меню туннеля работает всегда"],
@@ -4241,9 +4322,10 @@ const hostOf=u=>{try{return new URL(u).hostname}catch(e){return u}};
 // Server names first; any other ISO code by the browser's own list, so a new tunnel never shows a bare code
 let countryNames={};const intlNames=(()=>{try{return new Intl.DisplayNames(["ru"],{type:"region"})}catch(e){return null}})();
 const tname=c=>{if(countryNames[c])return countryNames[c];try{const n=intlNames&&/^[A-Z]{2}$/.test(c)&&intlNames.of(c);if(n&&n!==c)return n}catch(e){}return c};
-const APP_NAMES={instagram:"Instagram",telegram:"Telegram",facebook:"Facebook",messenger:"Messenger",chatGpt:"ChatGPT",youtube:"YouTube",twitter:"X (Twitter)",whatsapp:"WhatsApp",tiktok:"TikTok",netflix:"Netflix",spotify:"Spotify",discord:"Discord",gemini:"Gemini",claude:"Claude"};
-const APP_COLORS={instagram:"linear-gradient(135deg,#feda75,#d62976 55%,#4f5bd5)",telegram:"#2aabee",facebook:"#1877f2",youtube:"#ff0000",chatGpt:"#10a37f"};
-const appName=a=>APP_NAMES[a]||a.charAt(0).toUpperCase()+a.slice(1);
+const APP_NAMES={instagram:"Instagram",telegram:"Telegram",facebook:"Facebook",messenger:"Messenger",chatGpt:"ChatGPT",youtube:"YouTube",twitter:"X (Twitter)",whatsApp:"WhatsApp",whatsapp:"WhatsApp",weChat:"WeChat",tiktok:"TikTok",netflix:"Netflix",spotify:"Spotify",discord:"Discord",gemini:"Gemini",claude:"Claude",apple:"Apple",disneyPlus:"Disney+",hboMax:"HBO Max",amazonPrimeVideo:"Prime Video",bbcIPlayer:"BBC iPlayer",paramountPlus:"Paramount+",discoveryPlus:"Discovery+",appleTv:"Apple TV",steam:"Steam",reddit:"Reddit",signal:"Signal",viber:"Viber",soundcloud:"SoundCloud",playstation:"PlayStation",roblox:"Roblox",plex:"Plex",crunchyroll:"Crunchyroll",dazn:"DAZN",hulu:"Hulu",espn:"ESPN",peacock:"Peacock",tidal:"Tidal",f1Tv:"F1 TV",nbaLeaguePass:"NBA League Pass",nhl:"NHL",mlb:"MLB"};
+const APP_COLORS={instagram:"linear-gradient(135deg,#feda75,#d62976 55%,#4f5bd5)",telegram:"#2aabee",facebook:"#1877f2",messenger:"#0084ff",youtube:"#ff0000",chatGpt:"#10a37f",whatsApp:"#25d366",whatsapp:"#25d366",weChat:"#07c160",tiktok:"#111111",twitter:"#1da1f2",discord:"#5865f2",netflix:"#e50914",spotify:"#1db954",apple:"#555555",disneyPlus:"#113ccf",hboMax:"#5822b4",amazonPrimeVideo:"#00a8e1",reddit:"#ff4500",steam:"#1b2838",signal:"#3a76f0",viber:"#7360f2",soundcloud:"#ff5500",playstation:"#003791",roblox:"#e2231a",crunchyroll:"#f47521",hulu:"#1ce783",twitch:"#9146ff"};
+const appColor=a=>{if(APP_COLORS[a])return APP_COLORS[a];let h=0;for(let i=0;i<a.length;i++)h=(h*31+a.charCodeAt(i))%360;return `hsl(${h},52%,48%)`};
+const appName=a=>{if(APP_NAMES[a])return APP_NAMES[a];if(!a)return "";const s=a.replace(/([a-z0-9])([A-Z])/g,"$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g,"$1 $2");return s.charAt(0).toUpperCase()+s.slice(1)};
 const itemName=k=>k.startsWith("app:")?appName(k.slice(4)):k.startsWith("group:")?k.slice(6):k;
 const tunnelLabel=c=>c==="ZZ"?"напрямую":c==="LL"?"авто":c;
 
@@ -4278,6 +4360,12 @@ GROUPS.forEach((g,gi)=>{
     (()=>{const f=el("input",{type:"file",accept:".json,application/json",hidden:""});f.onchange=()=>importFile(f);
      const b=el("button",{type:"button",class:"btn gray"},icon("upload"),"Загрузить файл");b.onclick=()=>f.click();return el("span",{},b,f)})()),
     el("div",{id:"backupList",style:"margin-top:10px"})));continue}
+  if(type==="appspicker"){const input=el("input",{type:"hidden",id:key});input.dataset.key=key;
+   const chips=el("div",{class:"app-chips",id:"appsChips"});
+   const pickBtn=el("button",{type:"button",class:"btn gray",id:"openAppsPicker"},icon("grid"),"Выбрать приложения");
+   pickBtn.onclick=()=>openAppsModal();
+   const wrap=el("div",{class:"app-picker-wrap"},chips,el("div",{class:"actions"},pickBtn));
+   card.append(el("div",{class:"row block","data-field":key},el("div",{class:"row-text"},el("label",{text:label}),el("div",{class:"help",text:help})),wrap,input));continue}
   if(type==="mailcats"){const input=el("input",{type:"hidden",id:key});input.dataset.key=key;
    const list=el("div",{class:"mailcats",id:"mailcats"});
    for(const [k,title,sub] of MAIL_CATS){const c=el("input",{type:"checkbox",class:"check","data-cat":k,"aria-label":title});
@@ -4335,12 +4423,76 @@ async function loadSettings(){
  countryNames=s.COUNTRY_NAMES||{};
  const cats=new Set($("EMAIL_EVENTS").value.split(",").map(x=>x.trim()));
  for(const c of document.querySelectorAll("#mailcats [data-cat]"))c.checked=cats.has(c.dataset.cat);
+ renderAppsChips();
  if(s.UI_VIEW&&s.UI_VIEW!==VIEW)setView(s.UI_VIEW);
  updateVisibility()}
 
+let deeperAppsList=[],appsFilterMode="all";
+function getPickedApps(){return ($("APPS").value||"").split(",").map(x=>x.trim()).filter(Boolean)}
+function setPickedApps(arr){const seen=new Set(),clean=[];for(const a of arr){const k=a.trim();if(k&&!seen.has(k)){seen.add(k);clean.push(k)}}$("APPS").value=clean.join(",");renderAppsChips()}
+function renderAppsChips(){
+ const box=$("appsChips");if(!box)return;box.textContent="";
+ const list=getPickedApps();
+ if(!list.length){box.append(el("span",{class:"small muted",text:"Приложения не выбраны"}));return}
+ for(const a of list){
+  const rm=el("button",{type:"button",class:"x","aria-label":"Убрать "+appName(a),title:"Убрать"},icon("x"));
+  rm.onclick=()=>setPickedApps(getPickedApps().filter(x=>x!==a));
+  box.append(el("span",{class:"app-chip"},el("span",{class:"av",style:"background:"+appColor(a),text:appName(a).charAt(0)}),el("span",{text:appName(a)}),rm))}}
+function renderAppsModal(){
+ const grid=$("appsGrid"),note=$("appsModalNote"),cnt=$("appsModalCount");if(!grid)return;
+ const picked=new Set(getPickedApps()),pickedLow=new Set([...picked].map(x=>x.toLowerCase()));
+ const q=($("appsSearch").value||"").trim().toLowerCase();
+ cnt.textContent=`Выбрано: ${picked.size}`;
+ let items=deeperAppsList.slice();
+ // Include any already configured apps not in catalog so user can still see/uncheck them
+ const inCat=new Set(items.map(x=>x.app.toLowerCase()));
+ for(const a of picked)if(!inCat.has(a.toLowerCase()))items.unshift({app:a,tunnel:"LL",website:"",recommended:[]});
+ if(appsFilterMode==="active")items=items.filter(x=>x.tunnel&&x.tunnel!=="LL"&&x.tunnel!=="ZZ");
+ else if(appsFilterMode==="selected")items=items.filter(x=>pickedLow.has(x.app.toLowerCase()));
+ if(q)items=items.filter(x=>x.app.toLowerCase().includes(q)||appName(x.app).toLowerCase().includes(q)||(x.website||"").toLowerCase().includes(q));
+ grid.textContent="";
+ if(!items.length){note.hidden=false;note.textContent=deeperAppsList.length?"Ничего не найдено":"Не удалось загрузить список приложений с Deeper Connect";return}
+ note.hidden=true;
+ for(const item of items){
+  const isSel=pickedLow.has(item.app.toLowerCase());
+  const isAct=item.tunnel&&item.tunnel!=="LL"&&item.tunnel!=="ZZ";
+  const host=item.website?hostOf(item.website):"";
+  const card=el("button",{type:"button",class:"app-card","aria-pressed":String(isSel)},
+   el("span",{class:"av",style:"background:"+appColor(item.app),text:appName(item.app).charAt(0)}),
+   el("span",{class:"ac-info"},
+    el("div",{class:"ac-name",text:appName(item.app)}),
+    el("div",{class:"ac-sub",text:host?`${item.app} · ${host}`:item.app})),
+   el("span",{class:"ac-tun"+(isAct?" on":""),text:isAct?`${flag(item.tunnel)} ${item.tunnel}`:tunnelLabel(item.tunnel||"LL")}),
+   el("span",{class:"ac-chk","aria-hidden":"true"},icon("check")));
+  card.onclick=()=>{
+   const cur=getPickedApps();
+   const low=item.app.toLowerCase();
+   const next=cur.some(x=>x.toLowerCase()===low)?cur.filter(x=>x.toLowerCase()!==low):[...cur,item.app];
+   setPickedApps(next);renderAppsModal()};
+  grid.append(card)}}
+async function openAppsModal(){
+ const dlg=$("appsModal"),note=$("appsModalNote"),grid=$("appsGrid");
+ $("appsSearch").value="";appsFilterMode="all";
+ for(const b of $("appsFilter").querySelectorAll("button"))b.setAttribute("aria-pressed",String(b.dataset.af==="all"));
+ grid.textContent="";note.hidden=false;note.textContent="Загрузка списка приложений с Deeper Connect…";
+ dlg.showModal();requestAnimationFrame(()=>thumb($("appsFilter")));
+ try{
+  const r=await api("/api/deeper-apps");
+  deeperAppsList=r.apps||[];
+  if(r.error&&!deeperAppsList.length){note.hidden=false;note.textContent="Ошибка: "+r.error;return}
+  renderAppsModal();
+ }catch(e){note.hidden=false;note.textContent="Ошибка: "+e.message}}
+$("closeAppsModal").onclick=()=>$("appsModal").close();
+$("appsModal").onclick=e=>{if(e.target===$("appsModal"))$("appsModal").close()};
+$("appsSearch").oninput=()=>renderAppsModal();
+for(const b of $("appsFilter").querySelectorAll("button"))b.onclick=()=>{
+ appsFilterMode=b.dataset.af;
+ for(const x of $("appsFilter").querySelectorAll("button"))x.setAttribute("aria-pressed",String(x===b));
+ thumb($("appsFilter"));renderAppsModal()};
+
 let statusTunnels=[];
 $("save").onclick=async()=>{const body={};for(const i of inputs)body[i.dataset.key]=val(i.dataset.key);
- try{await api("/api/settings",body);toast("Сохранено");loadSettings();loadStatus()}catch(e){toastErr(e)}};
+ try{await api("/api/settings",body);toast("Сохранено");await loadSettings();loadStatus();loadRoutes()}catch(e){toastErr(e)}};
 $("testEmail").onclick=async()=>{toast("Отправка с сохранёнными настройками…");
  try{const d=await api("/api/test-email",{});toast(d.ok?"Тестовое письмо отправлено":"Ошибка: "+d.error,!d.ok)}catch(e){toastErr(e)}loadStatus()};
 $("reset").onclick=async()=>{if(!await ask("Сбросить настройки?","Все изменения, сделанные в веб-интерфейсе, удалятся, и вернутся исходные значения из файла .env. Сервисы, «Авто» и предпочтительные туннели сохранятся.",{ok:"Сбросить",danger:true}))return;
@@ -4599,7 +4751,7 @@ function renderApps(){
     seg.append(b)}}
   const cur=usable.find(t=>t.code===a.tunnel);
   box.append(el("div",{class:"card tcard"},
-   el("div",{class:"thead"},el("span",{class:"avatar",style:"background:"+(APP_COLORS[a.app]||"#8e8e93"),text:appName(a.app).charAt(0)}),
+   el("div",{class:"thead"},el("span",{class:"avatar",style:"background:"+appColor(a.app),text:appName(a.app).charAt(0)}),
     el("div",{},el("div",{class:"tname",text:appName(a.app)}),
      el("div",{class:"small muted",style:"margin-top:3px",text:(cur?`${flag(a.tunnel)} через ${tname(a.tunnel)}`:"через "+tunnelLabel(a.tunnel))+(cur?` · ${cur.ip||"—"}`:"")}))),
    el("div",{class:"ping "+(r?pingKind(r.latency,byTcp("app:"+a.app)):""),title:byTcp("app:"+a.app)?"Пинг по соединению":null},r&&r.latency?String(Math.round(r.latency)):"—",el("small",{text:r&&r.latency?"мс":r?"нет ответа":""})),
@@ -4975,7 +5127,7 @@ const I18N=[
 ["Переезд при сбое","Move on failure","故障时迁移"],["Серверы Telegram","Telegram servers","Telegram 服务器"],["Пароль приложения","App password","应用密码"],["Только статистика","Statistics only","仅统计"],
 ["Не чаще раза в, ч","At most once per, h","最多每（小时）一次"],["Действие при сбое","Action on failure","故障时操作"],["Ничего не найдено","Nothing found","未找到"],["Нет нод в туннеле","No nodes in the tunnel","隧道中无节点"],
 ["Проверка туннелей","Tunnel checks","隧道检测"],["проверка не прошла","check failed","检测未通过"],["Проверка не прошла","Check failed","检测未通过"],["Удалить все домены","Delete all domains","删除所有域名"],
-["Настройки сброшены","Settings reset","设置已重置"],["Сайты и приложения","Sites and apps","网站和应用"],["Как работают сравнение и режимы","How comparison and modes work","比较和模式如何工作"],["Проверка завершена","Check finished","检测完成"],["Коды через запятую","Codes, comma separated","代码，用逗号分隔"],
+["Настройки сброшены","Settings reset","设置已重置"],["Сайты и приложения","Sites and apps","网站和应用"],["Как работают сравнение и режимы","How comparison and modes work","比较和模式如何工作"],["Проверка завершена","Check finished","检测完成"],["Коды через запятую","Codes, comma separated","代码，用逗号分隔"],["Выбрать приложения","Choose apps","选择应用"],["Приложения Deeper Connect","Deeper Connect apps","Deeper Connect 应用"],["Выберите приложения из списка Deeper Connect","Select apps from the Deeper Connect list","从 Deeper Connect 列表中选择应用"],["Поиск приложения…","Search apps…","搜索应用…"],["Поиск приложения","Search apps","搜索应用"],["Приложения не выбраны","No apps selected","未选择应用"],["В Deeper","In Deeper","在 Deeper 中"],["Выбранные","Selected","已选择"],["Загрузка списка приложений с Deeper Connect…","Loading app list from Deeper Connect…","正在从 Deeper Connect 加载应用列表…"],["Не удалось загрузить список приложений с Deeper Connect","Failed to load app list from Deeper Connect","无法从 Deeper Connect 加载应用列表"],
 ["Не удалось вернуть","Could not return","无法恢复"],["Сравнение запущено","Comparison started","比较已开始"],["Способ из настроек","Method from settings","设置中的方式"],["Нет связи с Deeper","No connection to Deeper","无法连接 Deeper"],
 ["Пинг по соединению","Connection ping","连接延迟"],["Только этот туннель","This tunnel only","仅此隧道"],["Сравнение завершено","Comparison finished","比较完成"],["Замеров за проверку","Samples per check","每次检测采样数"],
 ["Пинг и рекомендации","Ping and recommendations","延迟与建议"],["Сбросить настройки?","Reset settings?","重置设置？"],["Другая нода из пула","Another node from the pool","池中的另一个节点"],["Все туннели в норме","All tunnels are fine","所有隧道正常"],
@@ -5264,7 +5416,7 @@ function renderSvcView(){const d=routesData,st=lastStatus,box=$("vSvcCards");box
  const follows=d.follows||{},cards=[];
  for(const a of d.apps){const r=(d.app_results||{})[a.app],key="app:"+a.app,linked=Object.keys(follows).filter(k=>follows[k]===a.app);
   const doms=linked.reduce((n,k)=>n+(((d.groups||[]).find(g=>g.key===k)||{}).domains||[]).length,0);
-  cards.push({key,name:appName(a.app),color:APP_COLORS[a.app],sub:"приложение"+(doms?` + ${doms} ${plural(doms,"домен","домена","доменов")}`:""),
+  cards.push({key,name:appName(a.app),color:appColor(a.app),sub:"приложение"+(doms?` + ${doms} ${plural(doms,"домен","домена","доменов")}`:""),
    tunnel:a.tunnel,latency:r&&r.latency,ok:r?r.ok:null,tcp:byTcp(key),filter:linked.length?((d.services||{})[linked[0]]||{}).name||appName(a.app):appName(a.app)})}
  for(const g of d.groups||[]){if(follows[g.key])continue;const x=(d.services||{})[g.key];
   const mode=(d.modes||{})[g.key]||"auto",prefs=[].concat((d.preferred||{})[g.key]||[]);
@@ -5603,6 +5755,24 @@ class SettingsHandler(BaseHTTPRequestHandler):
                     settings[key] = ""
             settings["COUNTRY_NAMES"] = COUNTRY_NAMES
             self._send(200, settings)
+        elif self.path == "/api/deeper-apps":
+            apps_list, err = [], None
+            try:
+                apps = shared_client().get_apps()
+                if apps:
+                    apps_list = sorted(
+                        [{"app": k, "tunnel": v.get("tunnel") or "LL", "website": v.get("website") or "",
+                          "recommended": v.get("recommendedTunnels") or []}
+                         for k, v in apps.items()],
+                        key=lambda x: (x["tunnel"] in ("LL", "ZZ", ""), x["app"].lower())
+                    )
+                    ROUTES["all_apps"] = apps_list
+            except Exception as e:
+                err = str(e)
+            if not apps_list and ROUTES.get("all_apps"):
+                apps_list = list(ROUTES["all_apps"])
+                err = None
+            self._send(200, {"apps": apps_list, "configured": configured_apps(), "error": err})
         elif self.path == "/api/routes":
             self._send(200, {
                 "whitelist": ROUTES["whitelist"], "tunnels": ROUTES["tunnels"], "site_routes": ROUTES["site_routes"],
@@ -5691,6 +5861,17 @@ class SettingsHandler(BaseHTTPRequestHandler):
                 return self._send(400, {"errors": errors})
             after = current_settings()
             changed = [k for k in body if k in after and before.get(k) != after[k]]
+            if "APPS" in changed:
+                try:
+                    c = shared_client()
+                    apps = c.get_apps()
+                    if apps:
+                        norm = normalize_apps_setting(after.get("APPS", ""), apps)
+                        if norm != after.get("APPS", ""):
+                            save_settings({"APPS": norm})
+                        c.refresh_apps_cache()
+                except Exception as e:
+                    logger.warning(f"Не удалось сразу обновить список приложений: {e}")
             logger.info("Настройки обновлены через веб-интерфейс")
             if changed:
                 log_event("info", "Изменены настройки: " + ", ".join(changed), mail="changes")
