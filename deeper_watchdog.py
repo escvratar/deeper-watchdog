@@ -80,8 +80,10 @@ BACKUP_DIR = os.path.join(DATA_DIR, "rules-backups")
 
 # Web UI settings are env-only, so the UI can't lock itself out
 WEB_ENABLED = os.environ.get("WEB_ENABLED", "true").lower() in ("true", "1", "yes")
+WEB_HOST = os.environ.get("WEB_HOST", "0.0.0.0")
 WEB_PORT = int(os.environ.get("WEB_PORT", "8787"))
 WEB_PASSWORD = os.environ.get("WEB_PASSWORD", "")  # Set in .env: it is the password. Otherwise set on the first visit
+MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MB cap on POST bodies (settings import + headroom)
 
 # Settings editable from the web UI: key -> (type, default, min, max)
 SETTINGS_SCHEMA = {
@@ -5463,8 +5465,10 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden)loadStatus
 AUTH_FILE = os.path.join(DATA_DIR, "web_auth.json")
 AUTH_LOCK = threading.Lock()
 SESSION_COOKIE = "dw_session"
-SESSION_DAYS = 3650
+SESSION_DAYS = 90
 MIN_PASSWORD = 6
+PBKDF2_ITERS = 600_000
+LEGACY_PBKDF2_ITERS = 200_000
 # Served without signing in: the sign-in page needs them
 PUBLIC_PATHS = {"/logo.svg", "/favicon.svg", "/logo.png", "/favicon.ico", "/logo-wide.png", "/icon-192.png",
                 "/apple-touch-icon.png", "/manifest.webmanifest", "/api/auth"}
@@ -5484,8 +5488,19 @@ def save_auth(data):
     os.replace(tmp, AUTH_FILE)
 
 
-def hash_password(password, salt):
-    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), 200_000).hex()
+def prune_sessions(data, now=None):
+    """Drops expired session hashes so web_auth.json doesn't grow forever."""
+    now = time.time() if now is None else now
+    ttl = SESSION_DAYS * 86400
+    sessions = data.get("sessions")
+    if not isinstance(sessions, dict):
+        data["sessions"] = {}
+        return
+    data["sessions"] = {k: v for k, v in sessions.items() if isinstance(v, (int, float)) and now - v < ttl}
+
+
+def hash_password(password, salt, iterations=PBKDF2_ITERS):
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), iterations).hex()
 
 
 def password_is_set():
@@ -5528,17 +5543,20 @@ def checked_password(ip, password):
 
 def password_ok(password):
     if WEB_PASSWORD:
-        return hmac.compare_digest(password, WEB_PASSWORD)
+        return hmac.compare_digest(password.encode("utf-8"), WEB_PASSWORD.encode("utf-8"))
     a = load_auth()
-    return bool(a.get("hash")) and hmac.compare_digest(hash_password(password, a["salt"]), a["hash"])
+    iters = a.get("iter", LEGACY_PBKDF2_ITERS)
+    return bool(a.get("hash")) and hmac.compare_digest(hash_password(password, a["salt"], iters), a["hash"])
 
 
 def set_password(password, keep_session=None):
     """Stores a new password; every other device has to sign in again. Returns a session token for this one."""
     with AUTH_LOCK:
         a = load_auth()
+        prune_sessions(a)
         a["salt"] = secrets.token_hex(16)
-        a["hash"] = hash_password(password, a["salt"])
+        a["iter"] = PBKDF2_ITERS
+        a["hash"] = hash_password(password, a["salt"], PBKDF2_ITERS)
         a["sessions"] = {k: v for k, v in a["sessions"].items() if k == keep_session}
         save_auth(a)
     return keep_session
@@ -5552,13 +5570,15 @@ def new_session():
     token = secrets.token_urlsafe(32)
     with AUTH_LOCK:
         a = load_auth()
+        prune_sessions(a)
         a["sessions"][token_key(token)] = int(time.time())
         save_auth(a)
     return token
 
 
-def session_cookie(token, max_age=SESSION_DAYS * 86400):
-    return f"{SESSION_COOKIE}={token}; Max-Age={max_age}; Path=/; HttpOnly; SameSite=Lax"
+def session_cookie(token, max_age=SESSION_DAYS * 86400, secure=False):
+    flags = f"{SESSION_COOKIE}={token}; Max-Age={max_age}; Path=/; HttpOnly; SameSite=Lax"
+    return flags + "; Secure" if secure else flags
 
 
 LOGIN_PAGE = r"""<!doctype html>
@@ -5610,6 +5630,11 @@ $("f").onsubmit=async e=>{e.preventDefault();$("e").textContent="";
 class SettingsHandler(BaseHTTPRequestHandler):
     """Web UI for viewing status and editing settings."""
 
+    timeout = 30  # Prevents slow/stalled clients from piling up threads
+
+    def _is_https(self):
+        return self.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower() == "https"
+
     def log_message(self, fmt, *args):
         logger.debug("web: " + fmt % args)
 
@@ -5625,6 +5650,15 @@ class SettingsHandler(BaseHTTPRequestHandler):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
+        if ctype.startswith("text/html"):
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+            )
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(data)))
@@ -5641,8 +5675,10 @@ class SettingsHandler(BaseHTTPRequestHandler):
             morsel = http.cookies.SimpleCookie(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
         except http.cookies.CookieError:
             return None
-        if morsel and morsel.value and token_key(morsel.value) in load_auth()["sessions"]:
-            return morsel.value
+        if morsel and morsel.value:
+            ts = load_auth()["sessions"].get(token_key(morsel.value))
+            if isinstance(ts, (int, float)) and time.time() - ts < SESSION_DAYS * 86400:
+                return morsel.value
         return None
 
     def _signed_in(self):
@@ -5673,15 +5709,21 @@ class SettingsHandler(BaseHTTPRequestHandler):
         """Sign-in, first-run password and sign-out. Returns True if the request was one of them."""
         password = body.get("password") if isinstance(body, dict) else None
         if self.path == "/api/setup":
-            if password_is_set():
-                return self._send(409, {"error": "Пароль уже задан"}) or True
             if not isinstance(password, str) or len(password) < MIN_PASSWORD:
                 return self._send(400, {"error": f"Пароль не короче {MIN_PASSWORD} символов"}) or True
-            token = new_session()
-            set_password(password, keep_session=token_key(token))
+            with AUTH_LOCK:
+                a = load_auth()
+                if WEB_PASSWORD or a.get("hash"):
+                    return self._send(409, {"error": "Пароль уже задан"}) or True
+                token = secrets.token_urlsafe(32)
+                a["salt"] = secrets.token_hex(16)
+                a["iter"] = PBKDF2_ITERS
+                a["hash"] = hash_password(password, a["salt"], PBKDF2_ITERS)
+                a["sessions"] = {token_key(token): int(time.time())}
+                save_auth(a)
             logger.info("Задан пароль веб-интерфейса")
             log_event("info", "Задан пароль веб-интерфейса", mail="changes")
-            return self._send(200, {"ok": True}, headers={"Set-Cookie": session_cookie(token)}) or True
+            return self._send(200, {"ok": True}, headers={"Set-Cookie": session_cookie(token, secure=self._is_https())}) or True
         if self.path == "/api/login":
             ip = self.client_address[0]
             if login_blocked(ip):
@@ -5691,7 +5733,7 @@ class SettingsHandler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "Неверный пароль"}) or True
             token = new_session()
             logger.info(f"Вход в веб-интерфейс с {self.client_address[0]}")
-            return self._send(200, {"ok": True}, headers={"Set-Cookie": session_cookie(token)}) or True
+            return self._send(200, {"ok": True}, headers={"Set-Cookie": session_cookie(token, secure=self._is_https())}) or True
         return False
 
     def do_GET(self):
@@ -5816,6 +5858,13 @@ class SettingsHandler(BaseHTTPRequestHandler):
             return self._send(415, {"error": "expected application/json"})
         try:
             length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            return self._send(400, {"error": "bad Content-Length"})
+        if length < 0:
+            return self._send(400, {"error": "bad Content-Length"})
+        if length > MAX_BODY_BYTES:
+            return self._send(413, {"error": "request body too large"})
+        try:
             body = json.loads(self.rfile.read(length)) if length else {}
         except Exception:
             return self._send(400, {"error": "bad JSON"})
@@ -5850,7 +5899,7 @@ class SettingsHandler(BaseHTTPRequestHandler):
                 elif session:
                     a["sessions"].pop(token_key(session), None)
                 save_auth(a)
-            return self._send(200, {"ok": True}, headers={"Set-Cookie": session_cookie("", 0)})
+            return self._send(200, {"ok": True}, headers={"Set-Cookie": session_cookie("", 0, secure=self._is_https())})
 
         if self.path == "/api/settings":
             if not isinstance(body, dict):
@@ -6204,7 +6253,7 @@ class SettingsHandler(BaseHTTPRequestHandler):
                         try:
                             old_ip = before.get("activeIp") or ""
                             note_node_bad(target, old_ip)
-                            res = client.switch_node(target, old_ip)
+                            client.switch_node(target, old_ip)
                             time.sleep(2)
                             after = get_tunnel(client, target) or {}
                             if after:
@@ -6519,9 +6568,9 @@ def conntrack_worker():
 
 def start_web_server():
     try:
-        server = ThreadingHTTPServer(("0.0.0.0", WEB_PORT), SettingsHandler)
+        server = ThreadingHTTPServer((WEB_HOST, WEB_PORT), SettingsHandler)
     except OSError as e:
-        logger.error(f"Не удалось запустить веб-интерфейс на порту {WEB_PORT}: {e}")
+        logger.error(f"Не удалось запустить веб-интерфейс на {WEB_HOST}:{WEB_PORT}: {e}")
         return False
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=queue_worker, daemon=True).start()  # The user's actions, one after another
@@ -6613,8 +6662,8 @@ def interactive_setup(env_path=None):
         a = getpass.getpass("   Новый пароль (Enter: " + ("оставить прежний" if web else "задать потом в браузере") + "): ")
         if not a:
             break
-        if len(a) < 4:
-            print("   ! Слишком короткий: нужно хотя бы 4 символа")
+        if len(a) < MIN_PASSWORD:
+            print(f"   ! Слишком короткий: нужно хотя бы {MIN_PASSWORD} символов")
             continue
         if getpass.getpass("   Повторите пароль: ") != a:
             print("   ! Пароли не совпали")

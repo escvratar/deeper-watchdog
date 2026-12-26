@@ -111,6 +111,71 @@ class WebServer(unittest.TestCase):
         self.assertTrue(dw.password_ok("new-password"))
         dw.set_password("right-password")
 
+    def test_non_ascii_env_password(self):
+        with mock.patch.object(dw, "WEB_PASSWORD", "секретный-пароль"):
+            self.assertTrue(dw.password_ok("секретный-пароль"))
+            self.assertFalse(dw.password_ok("другой-пароль"))
+
+    def test_legacy_pbkdf2_iterations_supported(self):
+        salt = "00" * 16
+        legacy_hash = dw.hash_password("legacy-pass", salt, dw.LEGACY_PBKDF2_ITERS)
+        with mock.patch.object(dw, "WEB_PASSWORD", ""), \
+                mock.patch.object(dw, "load_auth", return_value={"salt": salt, "hash": legacy_hash, "sessions": {}}):
+            self.assertTrue(dw.password_ok("legacy-pass"))
+            self.assertFalse(dw.password_ok("wrong-pass"))
+
+    def test_body_size_limits(self):
+        con = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        con.putrequest("POST", "/api/login")
+        con.putheader("Content-Type", "application/json")
+        con.putheader("Content-Length", str(dw.MAX_BODY_BYTES + 1))
+        con.endheaders()
+        r = con.getresponse()
+        r.read()
+        con.close()
+        self.assertEqual(r.status, 413)
+
+        con = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        con.putrequest("POST", "/api/login")
+        con.putheader("Content-Type", "application/json")
+        con.putheader("Content-Length", "-5")
+        con.endheaders()
+        r = con.getresponse()
+        r.read()
+        con.close()
+        self.assertEqual(r.status, 400)
+
+    def test_security_headers(self):
+        con = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        con.request("GET", "/")
+        r = con.getresponse()
+        r.read()
+        hdrs = dict(r.getheaders())
+        con.close()
+        self.assertEqual(hdrs.get("X-Frame-Options"), "DENY")
+        self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(hdrs.get("Referrer-Policy"), "same-origin")
+        self.assertIn("frame-ancestors 'none'", hdrs.get("Content-Security-Policy", ""))
+
+    def test_session_expiration_and_pruning(self):
+        now = 1_800_000_000
+        old_ts = now - dw.SESSION_DAYS * 86400 - 10
+        fresh_ts = now - 60
+        data = {"sessions": {"old": old_ts, "fresh": fresh_ts, "bad": "oops"}}
+        dw.prune_sessions(data, now=now)
+        self.assertEqual(data["sessions"], {"fresh": fresh_ts})
+
+    def test_secure_cookie_behind_https_proxy(self):
+        con = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1], timeout=10)
+        con.request("POST", "/api/login", json.dumps({"password": "right-password"}),
+                    {"Content-Type": "application/json", "X-Forwarded-Proto": "https"})
+        r = con.getresponse()
+        r.read()
+        set_cookie = r.getheader("Set-Cookie", "")
+        con.close()
+        self.assertEqual(r.status, 200)
+        self.assertIn("Secure", set_cookie)
+
 
 class Mail(unittest.TestCase):
     def test_certificate_is_checked(self):

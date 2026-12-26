@@ -116,7 +116,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setTextZoom(100);
         s.setSupportZoom(false);
-        s.setUserAgentString(s.getUserAgentString() + " DeeperWatchdogApp/1.6");
+        s.setUserAgentString(s.getUserAgentString() + " DeeperWatchdogApp/1.7");
         CookieManager.getInstance().setAcceptCookie(true);
         web.setBackgroundColor(night() ? Color.BLACK : Color.rgb(242, 242, 247));
 
@@ -391,7 +391,7 @@ public class MainActivity extends Activity {
                     apkUrl = htmlUrl;
                 }
 
-                String currentVer = "v1.6";
+                String currentVer = "v1.7";
                 try {
                     currentVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
                     if (!currentVer.startsWith("v")) currentVer = "v" + currentVer;

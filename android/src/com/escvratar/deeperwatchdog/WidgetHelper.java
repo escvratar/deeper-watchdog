@@ -71,12 +71,12 @@ public class WidgetHelper {
                 rv.setOnClickPendingIntent(R.id.widget_buttons_header, openApp);
 
                 PendingIntent compareIntent = PendingIntent.getBroadcast(context, 20,
-                        new Intent(context, ButtonsWidget.class).setAction(ACTION_COMPARE),
+                        new Intent(context, WidgetActionReceiver.class).setAction(ACTION_COMPARE),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 rv.setOnClickPendingIntent(R.id.widget_btn_compare, compareIntent);
 
                 PendingIntent rebuildIntent = PendingIntent.getBroadcast(context, 21,
-                        new Intent(context, ButtonsWidget.class).setAction(ACTION_PANIC),
+                        new Intent(context, WidgetActionReceiver.class).setAction(ACTION_PANIC),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 rv.setOnClickPendingIntent(R.id.widget_btn_rebuild, rebuildIntent);
 
@@ -101,22 +101,22 @@ public class WidgetHelper {
                 rv.setOnClickPendingIntent(R.id.widget_apps_header, openApp);
 
                 PendingIntent refIntent = PendingIntent.getBroadcast(context, 30,
-                        new Intent(context, AppsWidget.class).setAction(ACTION_REFRESH),
+                        new Intent(context, WidgetActionReceiver.class).setAction(ACTION_REFRESH),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 rv.setOnClickPendingIntent(R.id.widget_apps_refresh, refIntent);
 
                 // Switch Instagram
-                Intent swInsta = new Intent(context, AppsWidget.class).setAction(ACTION_CYCLE_APP).putExtra("app", "instagram");
+                Intent swInsta = new Intent(context, WidgetActionReceiver.class).setAction(ACTION_CYCLE_APP).putExtra("app", "instagram");
                 PendingIntent piInsta = PendingIntent.getBroadcast(context, 31, swInsta, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 rv.setOnClickPendingIntent(R.id.widget_app_instagram_switch, piInsta);
 
                 // Switch Telegram
-                Intent swTele = new Intent(context, AppsWidget.class).setAction(ACTION_CYCLE_APP).putExtra("app", "telegram");
+                Intent swTele = new Intent(context, WidgetActionReceiver.class).setAction(ACTION_CYCLE_APP).putExtra("app", "telegram");
                 PendingIntent piTele = PendingIntent.getBroadcast(context, 32, swTele, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 rv.setOnClickPendingIntent(R.id.widget_app_telegram_switch, piTele);
 
                 // Switch YouTube
-                Intent swYt = new Intent(context, AppsWidget.class).setAction(ACTION_CYCLE_APP).putExtra("app", "youtube");
+                Intent swYt = new Intent(context, WidgetActionReceiver.class).setAction(ACTION_CYCLE_APP).putExtra("app", "youtube");
                 PendingIntent piYt = PendingIntent.getBroadcast(context, 33, swYt, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 rv.setOnClickPendingIntent(R.id.widget_app_youtube_switch, piYt);
 
@@ -139,12 +139,12 @@ public class WidgetHelper {
                 rv.setOnClickPendingIntent(R.id.widget_center, openApp);
 
                 PendingIntent panicIntent = PendingIntent.getBroadcast(context, 10,
-                        new Intent(context, StatusWidget.class).setAction(ACTION_PANIC),
+                        new Intent(context, WidgetActionReceiver.class).setAction(ACTION_PANIC),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 rv.setOnClickPendingIntent(R.id.widget_btn_panic, panicIntent);
 
                 PendingIntent checkIntent = PendingIntent.getBroadcast(context, 11,
-                        new Intent(context, StatusWidget.class).setAction(ACTION_CHECK),
+                        new Intent(context, WidgetActionReceiver.class).setAction(ACTION_CHECK),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 rv.setOnClickPendingIntent(R.id.widget_btn_check, checkIntent);
 
@@ -164,7 +164,7 @@ public class WidgetHelper {
                 rv.setOnClickPendingIntent(R.id.widget_compact_click, openApp);
 
                 PendingIntent panicIntent = PendingIntent.getBroadcast(context, 12,
-                        new Intent(context, CompactWidget.class).setAction(ACTION_PANIC),
+                        new Intent(context, WidgetActionReceiver.class).setAction(ACTION_PANIC),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 rv.setOnClickPendingIntent(R.id.widget_compact_panic, panicIntent);
 
